@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: oquv-markaz-bot
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.11
+      - key: BOT_TOKEN
+        sync: false
+      - key: ADMIN_PASSWORD
+        value: matemkurs26
+      - key: DATABASE_URL
+        sync: false
+      - key: WEBHOOK_URL
+        sync: false
+      - key: WEBHOOK_SECRET
+        generateValue: true
+      - key: CENTER_NAME
+        value: Matematika O'quv Markazi
+      - key: DEFAULT_MONTHLY_FEE
+        value: "400000"
+      - key: AUTO_PAYMENT_REMINDER_DAY
+        value: "25"
