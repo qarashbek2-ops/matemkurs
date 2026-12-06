@@ -22,7 +22,6 @@ from app.utils import (
     MATH_LEVEL_LABELS,
     build_parent_invite_link,
     esc,
-    format_sum,
     normalize_uz_phone,
     safe_send_message,
 )
@@ -47,7 +46,6 @@ class AdminAddStudent(StatesGroup):
     grade = State()
     math_level = State()
     group_name = State()
-    monthly_fee = State()
 
 
 class AdminEditStudent(StatesGroup):
@@ -68,6 +66,9 @@ async def _is_admin(user_id: int) -> bool:
 
 async def _send_stats(message: Message) -> None:
     stats = await db.get_dashboard_stats()
+    day_str = await db.get_setting(
+        "auto_payment_reminder_day", str(settings.auto_payment_reminder_day)
+    )
     auto_txt = "✅ Yoqilgan" if stats["auto_payment_reminder"] else "⏸ O'chirilgan"
     await message.answer(
         f"📊 <b>{esc(settings.center_name)} — Admin Paneli</b>\n\n"
@@ -76,7 +77,7 @@ async def _send_stats(message: Message) -> None:
         f"👨‍👩‍👧 Biriktirilgan ota-onalar: <b>{stats['parents_linked']}</b>\n"
         f"✅ Bugun darsga kelganlar: <b>{stats['present_today']}</b>\n"
         f"💳 Joriy oyda to'lamaganlar: <b>{stats['unpaid_this_month']}</b>\n"
-        f"🔔 Avto-eslatma (har oyning {settings.auto_payment_reminder_day}-kuni): <b>{auto_txt}</b>",
+        f"🔔 Avto-eslatma (har oyning {esc(day_str)}-kuni): <b>{auto_txt}</b>",
         parse_mode="HTML",
         reply_markup=admin_main_keyboard(),
     )
@@ -240,7 +241,7 @@ async def cb_approve_student(callback: CallbackQuery) -> None:
         f"✅ <b>Tasdiqlandi va bazaga saqlandi!</b>\n\n"
         f"👤 {esc(student['full_name'])} ({esc(student['grade'])})\n"
         f"👨‍👩‍👧 Ota-ona tel: <code>{esc(student['parent_phone'])}</code>\n\n"
-        "Endi pastdagi tugma orqali ota-onasini biriktirishingiz mumkin:",
+        "Agar alohida ota-ona akkauntini biriktirmoqchi bo'lsangiz, pastdagi tugmani bosing:",
         parse_mode="HTML",
         reply_markup=kb,
     )
@@ -250,7 +251,8 @@ async def cb_approve_student(callback: CallbackQuery) -> None:
             bot,
             student["student_telegram_id"],
             f"🎉 Tabriklaymiz, <b>{esc(student['full_name'])}</b>!\n"
-            f"Sizning arizangiz o'qituvchi tomonidan <b>tasdiqlandi</b>. Darslarda omad tilaymiz!",
+            f"Sizning arizangiz o'qituvchi tomonidan <b>tasdiqlandi</b>. "
+            f"Endi kunlik davomat, uyga vazifa va muhim xabarnomalar shu botga kelib turadi!",
         )
 
 
@@ -282,7 +284,6 @@ async def cb_reject_student(callback: CallbackQuery) -> None:
 # ==================== ADMIN TOMONIDAN OTA-ONANI BIRIKTIRISH ====================
 @router.callback_query(F.data.startswith("pbind_choose:"))
 async def cb_pbind_choose_student(callback: CallbackQuery) -> None:
-    """Ota-ona so'rov yuborganda admin unga farzand tanlaydi."""
     if not await _is_admin(callback.from_user.id):
         await callback.answer("Ruxsat yo'q", show_alert=True)
         return
@@ -357,7 +358,6 @@ async def cb_pbind_execute(callback: CallbackQuery) -> None:
 
 @router.callback_query(F.data.startswith("stu_bind_parent:"))
 async def cb_student_bind_parent_menu(callback: CallbackQuery) -> None:
-    """Admin o'quvchi kartasidan turib ota-onani biriktiradi."""
     if not await _is_admin(callback.from_user.id):
         await callback.answer("Ruxsat yo'q", show_alert=True)
         return
@@ -409,7 +409,7 @@ async def cb_student_bind_parent_menu(callback: CallbackQuery) -> None:
     await callback.message.edit_text(
         f"👨‍👩‍👧 <b>{esc(s['full_name'])}</b> uchun ota-onani tanlang:\n\n"
         f"<i>Pastda botga kirgan oxirgi foydalanuvchilar chiqadi. "
-        f"Agar ota-ona hali botga kirmagan bo'lsa, unga shu havolani bering (1 klikda ulanadi):</i>\n"
+        f"Yoki ota-onaga shu havolani bering (1 klikda ulanadi):</i>\n"
         f"{invite_link}",
         parse_mode="HTML",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
@@ -528,7 +528,7 @@ async def _render_students_page(page: int) -> tuple[str, InlineKeyboardMarkup]:
 
     rows = []
     for s in chunk:
-        p_icon = "🔗" if s["parent_telegram_id"] else "⏳"
+        p_icon = "🔗" if (s["parent_telegram_id"] or s["student_telegram_id"]) else "⏳"
         rows.append(
             [
                 InlineKeyboardButton(
@@ -548,8 +548,7 @@ async def _render_students_page(page: int) -> tuple[str, InlineKeyboardMarkup]:
 
     text = (
         f"👥 <b>Tasdiqlangan o'quvchilar ({total} ta)</b> — Sahifa {page + 1}/{total_pages}\n"
-        "<i>🔗 = ota-ona biriktirilgan | ⏳ = hali biriktirilmagan\n"
-        "Ota-ona biriktirish, tahrirlash yoki o'chirish uchun o'quvchini tanlang:</i>"
+        "<i>Ota-ona biriktirish, tahrirlash, eslatma yuborish yoki o'chirish uchun o'quvchini tanlang:</i>"
     )
     return text, InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -582,17 +581,16 @@ async def _student_detail_view(student_id: int, page: int) -> tuple[str, InlineK
     parent_status = (
         f"✅ Biriktirilgan (ID: <code>{s['parent_telegram_id']}</code>)"
         if s["parent_telegram_id"]
-        else "⏳ Hali biriktirilmagan"
+        else ("✅ Ro'yxatdan o'tgan akkauntga ulanadi" if s["student_telegram_id"] else "⏳ Hali biriktirilmagan")
     )
     text = (
         f"👤 <b>{esc(s['full_name'])}</b>\n\n"
         f"🏫 <b>Sinf:</b> {esc(s['grade'])}\n"
         f"📐 <b>Daraja:</b> {esc(level_label)}\n"
         f"🏷 <b>Guruh:</b> {esc(s['group_name'])}\n"
-        f"💰 <b>Oylik to'lov:</b> {format_sum(s['monthly_fee'])}\n"
         f"📱 <b>O'quvchi tel:</b> <code>{esc(s['student_phone'])}</code>\n"
         f"👨‍👩‍👧 <b>Ota-ona tel:</b> <code>{esc(s['parent_phone'])}</code>\n"
-        f"📡 <b>Ota-ona holati:</b> {parent_status}"
+        f"📡 <b>Bildirishnoma holati:</b> {parent_status}"
     )
     kb = InlineKeyboardMarkup(
         inline_keyboard=[
@@ -656,10 +654,9 @@ async def cb_student_edit_menu(callback: CallbackQuery) -> None:
             ],
             [
                 InlineKeyboardButton(text="🏷 Guruh", callback_data=f"stu_ef:{sid}:group_name"),
-                InlineKeyboardButton(text="💰 Oylik to'lov", callback_data=f"stu_ef:{sid}:monthly_fee"),
+                InlineKeyboardButton(text="📐 Daraja", callback_data=f"stu_ef:{sid}:math_level"),
             ],
             [
-                InlineKeyboardButton(text="📐 Daraja", callback_data=f"stu_ef:{sid}:math_level"),
                 InlineKeyboardButton(text="⬅️ Orqaga", callback_data=f"stu_view:{sid}:{page_str}"),
             ],
         ]
@@ -697,7 +694,6 @@ async def cb_student_edit_field(callback: CallbackQuery, state: FSMContext) -> N
         "student_phone": "Yangi o'quvchi telefon raqamini kiriting (masalan: +998901234567):",
         "parent_phone": "Yangi ota-ona telefon raqamini kiriting (masalan: +998901234567):",
         "group_name": "Yangi guruh nomini kiriting (masalan: Noldan A1):",
-        "monthly_fee": "Yangi oylik to'lov summasini raqamda kiriting (masalan: 450000):",
     }
     await state.set_state(AdminEditStudent.waiting_value)
     await state.update_data(student_id=sid, field=field)
@@ -747,12 +743,6 @@ async def process_edit_value(message: Message, state: FSMContext) -> None:
         if not val:
             await message.answer("⚠️ Telefon raqami noto'g'ri. Masalan: +998901234567")
             return
-    elif field == "monthly_fee":
-        digits = "".join(ch for ch in raw if ch.isdigit())
-        if not digits:
-            await message.answer("⚠️ Summani faqat raqamda kiriting (masalan: 450000).")
-            return
-        val = int(digits)
     else:
         if len(raw) < 2:
             await message.answer("⚠️ Qiymat juda qisqa, qayta kiriting.")
@@ -830,7 +820,7 @@ async def cb_personal_reminder_start(callback: CallbackQuery, state: FSMContext)
     await state.set_state(AdminPersonalReminder.waiting_text)
     await state.update_data(student_id=sid)
     await callback.message.answer(
-        f"🔔 <b>{esc(s['full_name'])}</b> (va uning ota-onasi) uchun eslatma matnini yozing:",
+        f"🔔 <b>{esc(s['full_name'])}</b> uchun eslatma matnini yozing:",
         parse_mode="HTML",
         reply_markup=cancel_keyboard(),
     )
@@ -857,7 +847,7 @@ async def process_personal_reminder(message: Message, state: FSMContext) -> None
         ok, _ = await safe_send_message(bot, s["parent_telegram_id"], text)
         if ok:
             sent_to.append("ota-ona")
-    if s["student_telegram_id"]:
+    if s["student_telegram_id"] and s["student_telegram_id"] != s["parent_telegram_id"]:
         ok, _ = await safe_send_message(bot, s["student_telegram_id"], text)
         if ok:
             sent_to.append("o'quvchi")
@@ -869,7 +859,7 @@ async def process_personal_reminder(message: Message, state: FSMContext) -> None
         )
     else:
         await message.answer(
-            "⚠️ Yuborib bo'lmadi: na o'quvchi, na ota-ona hali biriktirilmagan.",
+            "⚠️ Yuborib bo'lmadi: hali botga ulanmagan.",
             reply_markup=admin_main_keyboard(),
         )
 
@@ -882,7 +872,7 @@ async def start_manual_add(message: Message, state: FSMContext) -> None:
     await state.set_state(AdminAddStudent.full_name)
     await message.answer(
         "➕ <b>Yangi o'quvchini qo'lda qo'shish</b>\n\n"
-        "1/7. O'quvchining <b>ism-familiyasini</b> kiriting:",
+        "1/6. O'quvchining <b>ism-familiyasini</b> kiriting:",
         parse_mode="HTML",
         reply_markup=cancel_keyboard(),
     )
@@ -896,7 +886,7 @@ async def add_step_name(message: Message, state: FSMContext) -> None:
         return
     await state.update_data(full_name=name)
     await state.set_state(AdminAddStudent.student_phone)
-    await message.answer("2/7. O'quvchining telefon raqamini kiriting (<code>+998901234567</code>):", parse_mode="HTML")
+    await message.answer("2/6. O'quvchining telefon raqamini kiriting (<code>+998901234567</code>):", parse_mode="HTML")
 
 
 @router.message(AdminAddStudent.student_phone)
@@ -907,7 +897,7 @@ async def add_step_student_phone(message: Message, state: FSMContext) -> None:
         return
     await state.update_data(student_phone=phone)
     await state.set_state(AdminAddStudent.parent_phone)
-    await message.answer("3/7. Ota-onasining telefon raqamini kiriting (<code>+998901234567</code>):", parse_mode="HTML")
+    await message.answer("3/6. Ota-onasining telefon raqamini kiriting (<code>+998901234567</code>):", parse_mode="HTML")
 
 
 @router.message(AdminAddStudent.parent_phone)
@@ -918,7 +908,7 @@ async def add_step_parent_phone(message: Message, state: FSMContext) -> None:
         return
     await state.update_data(parent_phone=phone)
     await state.set_state(AdminAddStudent.grade)
-    await message.answer("4/7. Sinfini tanlang:", reply_markup=grade_keyboard(prefix="addgrade"))
+    await message.answer("4/6. Sinfini tanlang:", reply_markup=grade_keyboard(prefix="addgrade"))
 
 
 @router.callback_query(AdminAddStudent.grade, F.data.startswith("addgrade:"))
@@ -928,7 +918,7 @@ async def add_step_grade(callback: CallbackQuery, state: FSMContext) -> None:
     await state.set_state(AdminAddStudent.math_level)
     await callback.answer()
     await callback.message.edit_text(
-        f"✅ Sinf: <b>{esc(grade)}</b>\n5/7. Matematika darajasini tanlang:",
+        f"✅ Sinf: <b>{esc(grade)}</b>\n5/6. Matematika darajasini tanlang:",
         parse_mode="HTML",
         reply_markup=math_level_keyboard(prefix="addlevel"),
     )
@@ -941,7 +931,7 @@ async def add_step_level(callback: CallbackQuery, state: FSMContext) -> None:
     await state.set_state(AdminAddStudent.group_name)
     await callback.answer()
     await callback.message.answer(
-        "6/7. Guruh nomini yozing (masalan: <code>Noldan A1</code> yoki <code>Umumiy</code>):",
+        "6/6. Guruh nomini yozing (masalan: <code>Noldan A1</code> yoki <code>Umumiy</code>):",
         parse_mode="HTML",
     )
 
@@ -949,18 +939,6 @@ async def add_step_level(callback: CallbackQuery, state: FSMContext) -> None:
 @router.message(AdminAddStudent.group_name)
 async def add_step_group(message: Message, state: FSMContext) -> None:
     grp = (message.text or "").strip() or "Umumiy"
-    await state.update_data(group_name=grp)
-    await state.set_state(AdminAddStudent.monthly_fee)
-    await message.answer(
-        f"7/7. Oylik to'lov summasini raqamda yozing (standart: <code>{settings.default_monthly_fee}</code>):",
-        parse_mode="HTML",
-    )
-
-
-@router.message(AdminAddStudent.monthly_fee)
-async def add_step_fee(message: Message, state: FSMContext) -> None:
-    digits = "".join(ch for ch in (message.text or "") if ch.isdigit())
-    fee = int(digits) if digits else settings.default_monthly_fee
     data = await state.get_data()
     await state.clear()
 
@@ -970,8 +948,8 @@ async def add_step_fee(message: Message, state: FSMContext) -> None:
         parent_phone=data["parent_phone"],
         grade=data["grade"],
         math_level=data["math_level"],
-        group_name=data["group_name"],
-        monthly_fee=fee,
+        group_name=grp,
+        monthly_fee=0,
     )
     kb = InlineKeyboardMarkup(
         inline_keyboard=[
@@ -985,8 +963,7 @@ async def add_step_fee(message: Message, state: FSMContext) -> None:
     )
     await message.answer(
         f"✅ <b>O'quvchi muvaffaqiyatli qo'shildi!</b>\n\n"
-        f"👤 {esc(student['full_name'])} ({esc(student['grade'])}, {esc(student['group_name'])})\n"
-        f"💰 Oylik to'lov: {format_sum(student['monthly_fee'])}",
+        f"👤 {esc(student['full_name'])} ({esc(student['grade'])}, {esc(student['group_name'])})",
         parse_mode="HTML",
         reply_markup=admin_main_keyboard(),
     )

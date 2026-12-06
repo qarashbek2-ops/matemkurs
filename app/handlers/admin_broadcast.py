@@ -11,11 +11,12 @@ from app.handlers.common import admin_main_keyboard
 from app.handlers.student import cancel_keyboard
 from app.scheduler import send_monthly_payment_reminders
 from app.utils import (
+    build_payment_reminder_message,
     current_month_key,
     esc,
     format_month_uz,
-    format_sum,
     safe_copy_message,
+    safe_send_message,
 )
 
 router = Router()
@@ -27,16 +28,23 @@ class PaymentReminderNote(StatesGroup):
     waiting_note = State()
 
 
+class AutoReminderDayState(StatesGroup):
+    waiting_day = State()
+
+
 class BroadcastState(StatesGroup):
     waiting_message = State()
     confirm = State()
 
 
-# ==================== OYLIK TO'LOVLAR ====================
+# ==================== OYLIK TO'LOVLAR (NARXSIZ, ALOHIDA VA UMUMIY ESLATMA) ====================
 async def _render_payments_view(page: int = 0) -> tuple[str, InlineKeyboardMarkup]:
     month_key = current_month_key()
     items = await db.get_payments_for_month(month_key)
     auto_enabled = (await db.get_setting("auto_payment_reminder", "true")) == "true"
+    day_str = await db.get_setting(
+        "auto_payment_reminder_day", str(settings.auto_payment_reminder_day)
+    )
 
     total = len(items)
     paid_count = sum(1 for i in items if i["status"] == "paid")
@@ -49,14 +57,21 @@ async def _render_payments_view(page: int = 0) -> tuple[str, InlineKeyboardMarku
     rows = []
     for r in chunk:
         icon = "🟢" if r["status"] == "paid" else "🔴"
-        rows.append(
-            [
+        row_btns = [
+            InlineKeyboardButton(
+                text=f"{icon} {r['full_name']}",
+                callback_data=f"pay_toggle:{r['student_id']}:{page}",
+            )
+        ]
+        # To'lamagan har bir o'quvchiga alohida eslatma yuborish tugmasi!
+        if r["status"] != "paid":
+            row_btns.append(
                 InlineKeyboardButton(
-                    text=f"{icon} {r['full_name']} — {format_sum(r['amount'])}",
-                    callback_data=f"pay_toggle:{r['student_id']}:{page}",
+                    text="🔔 Eslatma",
+                    callback_data=f"pay_one:{r['student_id']}:{page}",
                 )
-            ]
-        )
+            )
+        rows.append(row_btns)
 
     nav = []
     if page > 0:
@@ -69,7 +84,7 @@ async def _render_payments_view(page: int = 0) -> tuple[str, InlineKeyboardMarku
     rows.append(
         [
             InlineKeyboardButton(
-                text=f"📣 To'lamaganlarga eslatma yuborish ({unpaid_count})",
+                text=f"📣 To'lamaganlarga umumiy eslatma ({unpaid_count})",
                 callback_data="pay_remind_ask",
             )
         ]
@@ -77,17 +92,21 @@ async def _render_payments_view(page: int = 0) -> tuple[str, InlineKeyboardMarku
     rows.append(
         [
             InlineKeyboardButton(
-                text=f"⚙️ Avto-eslatma (oyning {settings.auto_payment_reminder_day}-kuni): "
-                + ("✅ Yoqilgan" if auto_enabled else "⏸ O'chirilgan"),
+                text="⚙️ Avto-eslatma: " + ("✅ Yoqilgan" if auto_enabled else "⏸ O'chirilgan"),
                 callback_data=f"pay_auto_toggle:{page}",
-            )
+            ),
+            InlineKeyboardButton(
+                text=f"📅 Sana: {day_str}-kun",
+                callback_data="pay_set_day",
+            ),
         ]
     )
 
     text = (
         f"💳 <b>Oylik to'lovlar — {format_month_uz(month_key)}</b>\n"
         f"🟢 To'lagan: <b>{paid_count}</b> | 🔴 To'lamagan: <b>{unpaid_count}</b>\n\n"
-        "<i>To'lov holatini o'zgartirish uchun o'quvchini bosing:</i>"
+        "<i>• O'quvchi ismini bossangiz 🟢 To'lagan / 🔴 To'lamagan holati almashadi.\n"
+        "• Yonidagi 🔔 Eslatma tugmasi bilan alohida bitta o'quvchiga yuborishingiz mumkin.</i>"
     )
     return text, InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -122,6 +141,33 @@ async def cb_pay_toggle(callback: CallbackQuery) -> None:
     await callback.message.edit_text(text, parse_mode="HTML", reply_markup=kb)
 
 
+@router.callback_query(F.data.startswith("pay_one:"))
+async def cb_pay_remind_single(callback: CallbackQuery) -> None:
+    """Bitta o'quvchiga alohida to'lov eslatmasi yuborish."""
+    if not await db.is_logged_in_admin(callback.from_user.id):
+        return
+    _, sid_str, _ = callback.data.split(":")
+    sid = int(sid_str)
+    s = await db.get_student_by_id(sid)
+    if not s:
+        await callback.answer("O'quvchi topilmadi", show_alert=True)
+        return
+
+    target_tg = s["parent_telegram_id"] or s["student_telegram_id"]
+    if not target_tg:
+        await callback.answer("⚠️ Bu o'quvchi/ota-ona hali botga ulanmagan", show_alert=True)
+        return
+
+    month_key = current_month_key()
+    msg = build_payment_reminder_message(s["full_name"], month_key)
+    ok, detail = await safe_send_message(bot, target_tg, msg)
+    if ok:
+        await db.mark_payment_reminded(sid, month_key)
+        await callback.answer(f"🔔 {s['full_name']} ga to'lov eslatmasi yuborildi!", show_alert=True)
+    else:
+        await callback.answer(f"⚠️ Yuborib bo'lmadi: {detail}", show_alert=True)
+
+
 @router.callback_query(F.data.startswith("pay_auto_toggle:"))
 async def cb_pay_auto_toggle(callback: CallbackQuery) -> None:
     if not await db.is_logged_in_admin(callback.from_user.id):
@@ -132,6 +178,37 @@ async def cb_pay_auto_toggle(callback: CallbackQuery) -> None:
     await callback.answer("Sozlama saqlandi!")
     text, kb = await _render_payments_view(page)
     await callback.message.edit_text(text, parse_mode="HTML", reply_markup=kb)
+
+
+@router.callback_query(F.data == "pay_set_day")
+async def cb_pay_set_day(callback: CallbackQuery, state: FSMContext) -> None:
+    if not await db.is_logged_in_admin(callback.from_user.id):
+        return
+    await callback.answer()
+    await state.set_state(AutoReminderDayState.waiting_day)
+    await callback.message.answer(
+        "📅 Avtomatik oylik to'lov eslatmasi har oyning qaysi sanasida (09:00 da) yuborilsin?\n"
+        "<b>1 dan 28 gacha</b> raqam kiriting (masalan: <code>25</code>):",
+        parse_mode="HTML",
+        reply_markup=cancel_keyboard(),
+    )
+
+
+@router.message(AutoReminderDayState.waiting_day)
+async def process_auto_reminder_day(message: Message, state: FSMContext) -> None:
+    if not await db.is_logged_in_admin(message.from_user.id):
+        return
+    raw = (message.text or "").strip()
+    if not raw.isdigit() or not (1 <= int(raw) <= 28):
+        await message.answer("⚠️ Iltimos, 1 dan 28 gacha bo'lgan raqam kiriting (masalan: 25).")
+        return
+    await db.set_setting("auto_payment_reminder_day", str(int(raw)))
+    await state.clear()
+    await message.answer(
+        f"✅ Saqlandi! Endi avtomatik to'lov eslatmasi har oyning <b>{int(raw)}-kuni</b> soat 09:00 da yuboriladi.",
+        parse_mode="HTML",
+        reply_markup=admin_main_keyboard(),
+    )
 
 
 @router.callback_query(F.data == "pay_remind_ask")
@@ -149,14 +226,14 @@ async def cb_pay_remind_ask(callback: CallbackQuery, state: FSMContext) -> None:
             ],
             [
                 InlineKeyboardButton(
-                    text="✍️ Qo'shimcha izoh (karta raqami) bilan yuborish",
+                    text="✍️ Qo'shimcha izoh bilan yuborish",
                     callback_data="pay_remind_note",
                 )
             ],
         ]
     )
     await callback.message.answer(
-        "📣 <b>To'lov qilmagan barcha o'quvchilarning ota-onalariga ogohlantirish yuborish</b>\n\n"
+        "📣 <b>To'lov qilmagan barcha o'quvchilarga umumiy ogohlantirish yuborish</b>\n\n"
         "Qanday yuborilsin?",
         parse_mode="HTML",
         reply_markup=kb,
@@ -172,7 +249,7 @@ async def cb_pay_remind_now(callback: CallbackQuery) -> None:
     await callback.message.edit_text(
         f"✅ <b>Oylik to'lov eslatmalari yuborildi ({format_month_uz(res['month_key'])})</b>\n\n"
         f"📨 Yuborildi: <b>{res['sent']}</b> ta\n"
-        f"⏳ Ota-ona ulanmagan: <b>{res['unlinked']}</b> ta\n"
+        f"⏳ Botga ulanmagan: <b>{res['unlinked']}</b> ta\n"
         f"⚠️ Xatolik: <b>{res['failed']}</b> ta",
         parse_mode="HTML",
     )
@@ -185,7 +262,7 @@ async def cb_pay_remind_note(callback: CallbackQuery, state: FSMContext) -> None
     await callback.answer()
     await state.set_state(PaymentReminderNote.waiting_note)
     await callback.message.answer(
-        "✍️ Qo'shimcha izohni yozing (masalan: <i>To'lov uchun karta: 8600 **** **** ****</i>):",
+        "✍️ Qo'shimcha izohni yozing (masalan: karta raqami yoki oxirgi muddat):",
         parse_mode="HTML",
         reply_markup=cancel_keyboard(),
     )
@@ -201,7 +278,7 @@ async def process_payment_reminder_note(message: Message, state: FSMContext) -> 
     await message.answer(
         f"✅ <b>Oylik to'lov eslatmalari yuborildi ({format_month_uz(res['month_key'])})</b>\n\n"
         f"📨 Yuborildi: <b>{res['sent']}</b> ta\n"
-        f"⏳ Ota-ona ulanmagan: <b>{res['unlinked']}</b> ta\n"
+        f"⏳ Botga ulanmagan: <b>{res['unlinked']}</b> ta\n"
         f"⚠️ Xatolik: <b>{res['failed']}</b> ta",
         parse_mode="HTML",
         reply_markup=admin_main_keyboard(),

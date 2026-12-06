@@ -12,10 +12,7 @@ from aiogram.types import (
 
 from app.config import settings
 from app.database import db
-from app.utils import (
-    MATH_LEVEL_LABELS,
-    esc,
-)
+from app.utils import MATH_LEVEL_LABELS, esc
 
 router = Router()
 
@@ -111,8 +108,7 @@ async def cmd_start(message: Message, command: CommandObject, state: FSMContext)
     if children:
         names = ", ".join(f"<b>{esc(c['full_name'])}</b>" for c in children)
         await message.answer(
-            f"👋 Assalomu alaykum! Siz <b>{esc(settings.center_name)}</b> botida "
-            f"ota-ona sifatida ulangansiz.\n\n"
+            f"👋 Assalomu alaykum! <b>{esc(settings.center_name)}</b> ga xush kelibsiz!\n\n"
             f"👨‍👩‍👧 Farzand(lar): {names}\n"
             f"Kunlik davomat, uyga vazifa va oylik to'lov xabarnomalari avtomatik kelib turadi.",
             parse_mode="HTML",
@@ -120,7 +116,7 @@ async def cmd_start(message: Message, command: CommandObject, state: FSMContext)
         )
         return
 
-    # 4) Allaqachon ro'yxatdan o'tgan o'quvchi (tasdiqlanmaguncha havola ko'rsatilmaydi)
+    # 4) Allaqachon ro'yxatdan o'tgan o'quvchi
     student = await db.get_student_by_telegram_id(user.id)
     if student:
         status_map = {
@@ -153,7 +149,7 @@ async def cmd_start(message: Message, command: CommandObject, state: FSMContext)
 
     # 5) Yangi foydalanuvchi
     await message.answer(
-        f"👋 Assalomu alaykum! <b>{esc(settings.center_name)}</b> rasmiy botiga xush kelibsiz.\n\n"
+        f"👋 Assalomu alaykum! <b>{esc(settings.center_name)}</b> ga xush kelibsiz!\n\n"
         f"Davom etish uchun kim ekanligingizni tanlang:\n\n"
         f"<i>👨‍💻 Yaratuvchi: {esc(settings.creator_name)} ({esc(settings.creator_username)})</i>",
         parse_mode="HTML",
