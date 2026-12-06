@@ -207,17 +207,18 @@ async def _finalize_daily(student_id: int, att: str, hw: str, note: str) -> str:
     if not s:
         return "⚠️ O'quvchi topilmadi."
 
-    if not s["parent_telegram_id"]:
+    target_tg = s["parent_telegram_id"] or s["student_telegram_id"]
+    if not target_tg:
         return (
-            f"💾 <b>{esc(s['full_name'])}</b> uchun saqlandi, lekin ota-onasi hali botga ulanmagan "
+            f"💾 <b>{esc(s['full_name'])}</b> uchun saqlandi, lekin hali botga ulanmagan "
             f"(<code>{esc(s['parent_phone'])}</code>)."
         )
 
     msg = build_daily_parent_message(s["full_name"], today, att, hw, note)
-    ok, detail = await safe_send_message(bot, s["parent_telegram_id"], msg)
+    ok, detail = await safe_send_message(bot, target_tg, msg)
     await db.log_notification(
         student_id=student_id,
-        recipient_telegram_id=s["parent_telegram_id"],
+        recipient_telegram_id=target_tg,
         notif_type="daily",
         status="sent" if ok else "failed",
         detail=detail,

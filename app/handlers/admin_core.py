@@ -16,7 +16,7 @@ from aiogram.types import (
 from app.bot import bot
 from app.config import settings
 from app.database import db
-from app.handlers.common import admin_main_keyboard
+from app.handlers.common import admin_main_keyboard, parent_menu_keyboard
 from app.handlers.student import cancel_keyboard, grade_keyboard, math_level_keyboard
 from app.utils import (
     MATH_LEVEL_LABELS,
@@ -33,7 +33,6 @@ PAGE_SIZE = 8
 MAX_LOGIN_ATTEMPTS = 5
 LOCKOUT_SECONDS = 300
 
-# {user_id: [failed_count, unlock_timestamp]}
 _failed_logins: dict[int, list[float]] = {}
 
 
@@ -59,6 +58,10 @@ class AdminPersonalReminder(StatesGroup):
     waiting_text = State()
 
 
+class AdminBindParentManual(StatesGroup):
+    waiting_user_query = State()
+
+
 async def _is_admin(user_id: int) -> bool:
     return await db.is_logged_in_admin(user_id)
 
@@ -70,7 +73,7 @@ async def _send_stats(message: Message) -> None:
         f"📊 <b>{esc(settings.center_name)} — Admin Paneli</b>\n\n"
         f"👥 Tasdiqlangan o'quvchilar: <b>{stats['total_approved']}</b>\n"
         f"⏳ Yangi arizalar: <b>{stats['pending_count']}</b>\n"
-        f"👨‍👩‍👧 Botga ulangan ota-onalar: <b>{stats['parents_linked']}</b>\n"
+        f"👨‍👩‍👧 Biriktirilgan ota-onalar: <b>{stats['parents_linked']}</b>\n"
         f"✅ Bugun darsga kelganlar: <b>{stats['present_today']}</b>\n"
         f"💳 Joriy oyda to'lamaganlar: <b>{stats['unpaid_this_month']}</b>\n"
         f"🔔 Avto-eslatma (har oyning {settings.auto_payment_reminder_day}-kuni): <b>{auto_txt}</b>",
@@ -111,7 +114,6 @@ async def process_admin_password(message: Message, state: FSMContext) -> None:
     user = message.from_user
     entered = (message.text or "").strip()
 
-    # Parol chat tarixida ko'rinib qolmasligi uchun foydalanuvchi xabarini darhol o'chiramiz
     try:
         await message.delete()
     except Exception:
@@ -123,7 +125,7 @@ async def process_admin_password(message: Message, state: FSMContext) -> None:
         await db.register_admin_user(user.id, user.username or "", user.full_name or "")
         await message.answer(
             f"✅ <b>Xush kelibsiz, {esc(user.full_name)}!</b>\n"
-            "Admin panel muvaffaqiyatli ochildi. Endi yangi o'quvchi arizalari ham sizga kelib turadi.",
+            "Admin panel muvaffaqiyatli ochildi.",
             parse_mode="HTML",
             reply_markup=admin_main_keyboard(),
         )
@@ -205,7 +207,7 @@ async def show_pending_students(message: Message, state: FSMContext) -> None:
             f"🏫 Sinf: {esc(s['grade'])}\n"
             f"📐 Daraja: {esc(level_label)}\n"
             f"📱 O'quvchi: <code>{esc(s['student_phone'])}</code>\n"
-            f"👨‍👩‍👧 Ota-ona: <code>{esc(s['parent_phone'])}</code>",
+            f"👨‍👩‍👧 Ota-ona tel: <code>{esc(s['parent_phone'])}</code>",
             parse_mode="HTML",
             reply_markup=kb,
         )
@@ -224,39 +226,31 @@ async def cb_approve_student(callback: CallbackQuery) -> None:
         return
 
     await callback.answer("✅ O'quvchi tasdiqlandi!")
-    invite_link = build_parent_invite_link(student["parent_link_token"])
-    parent_note = (
-        "✅ Ota-ona botga ulangan"
-        if student["parent_telegram_id"]
-        else f"⏳ Ota-ona havolasi:\n{invite_link}"
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="👨‍👩‍👧 Ota-onani biriktirish",
+                    callback_data=f"stu_bind_parent:{student['id']}:0",
+                )
+            ]
+        ]
     )
     await callback.message.edit_text(
         f"✅ <b>Tasdiqlandi va bazaga saqlandi!</b>\n\n"
         f"👤 {esc(student['full_name'])} ({esc(student['grade'])})\n"
-        f"👨‍👩‍👧 Ota-ona: <code>{esc(student['parent_phone'])}</code>\n"
-        f"{parent_note}",
+        f"👨‍👩‍👧 Ota-ona tel: <code>{esc(student['parent_phone'])}</code>\n\n"
+        "Endi pastdagi tugma orqali ota-onasini biriktirishingiz mumkin:",
         parse_mode="HTML",
+        reply_markup=kb,
     )
 
     if student["student_telegram_id"]:
-        extra = (
-            f"\n\n👨‍👩‍👧 Ota-onangiz hali botga ulanmagan bo'lsa, quyidagi havolani yuboring:\n{invite_link}"
-            if (invite_link and not student["parent_telegram_id"])
-            else ""
-        )
         await safe_send_message(
             bot,
             student["student_telegram_id"],
             f"🎉 Tabriklaymiz, <b>{esc(student['full_name'])}</b>!\n"
-            f"Sizning arizangiz o'qituvchi tomonidan <b>tasdiqlandi</b>. Darslarda omad tilaymiz!{extra}",
-        )
-
-    if student["parent_telegram_id"]:
-        await safe_send_message(
-            bot,
-            student["parent_telegram_id"],
-            f"✅ Farzandingiz <b>{esc(student['full_name'])}</b> "
-            f"<b>{esc(settings.center_name)}</b> kursiga rasman qabul qilindi!",
+            f"Sizning arizangiz o'qituvchi tomonidan <b>tasdiqlandi</b>. Darslarda omad tilaymiz!",
         )
 
 
@@ -283,6 +277,238 @@ async def cb_reject_student(callback: CallbackQuery) -> None:
             "⚠️ Kechirasiz, sizning ro'yxatdan o'tish arizangiz tasdiqlanmadi. "
             "Ma'lumotlarni to'g'rilab /start orqali qayta yuborishingiz mumkin.",
         )
+
+
+# ==================== ADMIN TOMONIDAN OTA-ONANI BIRIKTIRISH ====================
+@router.callback_query(F.data.startswith("pbind_choose:"))
+async def cb_pbind_choose_student(callback: CallbackQuery) -> None:
+    """Ota-ona so'rov yuborganda admin unga farzand tanlaydi."""
+    if not await _is_admin(callback.from_user.id):
+        await callback.answer("Ruxsat yo'q", show_alert=True)
+        return
+    _, parent_tg_str, page_str = callback.data.split(":")
+    parent_tg = int(parent_tg_str)
+    page = int(page_str)
+
+    students = await db.list_students(status="approved")
+    if not students:
+        await callback.answer("Hali tasdiqlangan o'quvchilar yo'q!", show_alert=True)
+        return
+
+    total_pages = max(1, (len(students) + PAGE_SIZE - 1) // PAGE_SIZE)
+    page = max(0, min(page, total_pages - 1))
+    chunk = students[page * PAGE_SIZE : (page + 1) * PAGE_SIZE]
+
+    rows = [
+        [
+            InlineKeyboardButton(
+                text=f"🎓 {s['full_name']} ({s['grade']})",
+                callback_data=f"pbind_do:{parent_tg}:{s['id']}",
+            )
+        ]
+        for s in chunk
+    ]
+    nav = []
+    if page > 0:
+        nav.append(InlineKeyboardButton(text="⬅️ Oldingi", callback_data=f"pbind_choose:{parent_tg}:{page - 1}"))
+    if page < total_pages - 1:
+        nav.append(InlineKeyboardButton(text="Keyingi ➡️", callback_data=f"pbind_choose:{parent_tg}:{page + 1}"))
+    if nav:
+        rows.append(nav)
+
+    await callback.answer()
+    await callback.message.edit_text(
+        f"👨‍👩‍👧 Ushbu ota-onani (ID: <code>{parent_tg}</code>) qaysi o'quvchiga biriktirasiz?",
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
+    )
+
+
+@router.callback_query(F.data.startswith("pbind_do:"))
+async def cb_pbind_execute(callback: CallbackQuery) -> None:
+    if not await _is_admin(callback.from_user.id):
+        await callback.answer("Ruxsat yo'q", show_alert=True)
+        return
+    _, parent_tg_str, sid_str = callback.data.split(":")
+    parent_tg = int(parent_tg_str)
+    sid = int(sid_str)
+
+    student = await db.set_student_parent(sid, parent_tg)
+    if not student:
+        await callback.answer("O'quvchi topilmadi", show_alert=True)
+        return
+
+    await callback.answer("✅ Ota-ona biriktirildi!")
+    await callback.message.edit_text(
+        f"✅ <b>Muvaffaqiyatli biriktirildi!</b>\n\n"
+        f"🎓 O'quvchi: <b>{esc(student['full_name'])}</b> ({esc(student['grade'])})\n"
+        f"👨‍👩‍👧 Ota-ona Telegram ID: <code>{parent_tg}</code>",
+        parse_mode="HTML",
+    )
+    await safe_send_message(
+        bot,
+        parent_tg,
+        f"✅ <b>O'qituvchi sizni farzandingizga biriktirdi!</b>\n\n"
+        f"Endi <b>{esc(student['full_name'])}</b> ({esc(student['grade'])}) ning "
+        f"kunlik davomati, uyga vazifalari va oylik to'lov eslatmalari shu botga kelib turadi.",
+        reply_markup=parent_menu_keyboard(),
+    )
+
+
+@router.callback_query(F.data.startswith("stu_bind_parent:"))
+async def cb_student_bind_parent_menu(callback: CallbackQuery) -> None:
+    """Admin o'quvchi kartasidan turib ota-onani biriktiradi."""
+    if not await _is_admin(callback.from_user.id):
+        await callback.answer("Ruxsat yo'q", show_alert=True)
+        return
+    _, sid_str, page_str = callback.data.split(":")
+    sid = int(sid_str)
+    s = await db.get_student_by_id(sid)
+    if not s:
+        await callback.answer("O'quvchi topilmadi", show_alert=True)
+        return
+
+    recent_users = await db.list_recent_bot_users(limit=10)
+    rows = []
+    for u in recent_users:
+        label = u["full_name"] or "Nomsiz"
+        if u["username"]:
+            label += f" (@{u['username']})"
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=f"👤 {label}",
+                    callback_data=f"stu_bind_set:{sid}:{u['telegram_id']}:{page_str}",
+                )
+            ]
+        )
+
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text="⌨️ @username yoki Telegram ID yozish",
+                callback_data=f"stu_bind_manual:{sid}",
+            )
+        ]
+    )
+    if s["parent_telegram_id"]:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text="❌ Ota-onani uzish",
+                    callback_data=f"stu_unbind_parent:{sid}:{page_str}",
+                )
+            ]
+        )
+    rows.append(
+        [InlineKeyboardButton(text="⬅️ Orqaga", callback_data=f"stu_view:{sid}:{page_str}")]
+    )
+
+    invite_link = build_parent_invite_link(s["parent_link_token"])
+    await callback.answer()
+    await callback.message.edit_text(
+        f"👨‍👩‍👧 <b>{esc(s['full_name'])}</b> uchun ota-onani tanlang:\n\n"
+        f"<i>Pastda botga kirgan oxirgi foydalanuvchilar chiqadi. "
+        f"Agar ota-ona hali botga kirmagan bo'lsa, unga shu havolani bering (1 klikda ulanadi):</i>\n"
+        f"{invite_link}",
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
+    )
+
+
+@router.callback_query(F.data.startswith("stu_bind_set:"))
+async def cb_student_bind_set(callback: CallbackQuery) -> None:
+    if not await _is_admin(callback.from_user.id):
+        return
+    _, sid_str, ptg_str, page_str = callback.data.split(":")
+    sid = int(sid_str)
+    ptg = int(ptg_str)
+    student = await db.set_student_parent(sid, ptg)
+    if not student:
+        return
+
+    await callback.answer("✅ Ota-ona biriktirildi!")
+    await safe_send_message(
+        bot,
+        ptg,
+        f"✅ <b>O'qituvchi sizni farzandingizga biriktirdi!</b>\n\n"
+        f"Endi <b>{esc(student['full_name'])}</b> ({esc(student['grade'])}) ning "
+        f"kunlik davomati, uyga vazifalari va oylik to'lov eslatmalari shu botga kelib turadi.",
+        reply_markup=parent_menu_keyboard(),
+    )
+    res = await _student_detail_view(sid, int(page_str))
+    if res:
+        await callback.message.edit_text(res[0], parse_mode="HTML", reply_markup=res[1])
+
+
+@router.callback_query(F.data.startswith("stu_unbind_parent:"))
+async def cb_student_unbind_parent(callback: CallbackQuery) -> None:
+    if not await _is_admin(callback.from_user.id):
+        return
+    _, sid_str, page_str = callback.data.split(":")
+    sid = int(sid_str)
+    await db.set_student_parent(sid, None)
+    await callback.answer("❌ Ota-ona uzildi")
+    res = await _student_detail_view(sid, int(page_str))
+    if res:
+        await callback.message.edit_text(res[0], parse_mode="HTML", reply_markup=res[1])
+
+
+@router.callback_query(F.data.startswith("stu_bind_manual:"))
+async def cb_student_bind_manual_start(callback: CallbackQuery, state: FSMContext) -> None:
+    if not await _is_admin(callback.from_user.id):
+        return
+    sid = int(callback.data.split(":", 1)[1])
+    await callback.answer()
+    await state.set_state(AdminBindParentManual.waiting_user_query)
+    await state.update_data(student_id=sid)
+    await callback.message.answer(
+        "⌨️ Ota-onaning <b>@username</b> ini yoki <b>Telegram ID</b> raqamini yozing:\n"
+        "<i>(Eslatma: ota-ona botga kamida bir marta /start bosgan bo'lishi kerak)</i>",
+        parse_mode="HTML",
+        reply_markup=cancel_keyboard(),
+    )
+
+
+@router.message(AdminBindParentManual.waiting_user_query)
+async def process_bind_manual(message: Message, state: FSMContext) -> None:
+    if not await _is_admin(message.from_user.id):
+        return
+    q = (message.text or "").strip()
+    data = await state.get_data()
+    sid = data["student_id"]
+
+    user_row = await db.find_bot_user(q)
+    if user_row:
+        ptg = user_row["telegram_id"]
+    elif q.isdigit():
+        ptg = int(q)
+    else:
+        await message.answer(
+            "❌ Bunday @username bot foydalanuvchilari orasida topilmadi.\n"
+            "Ota-ona avval botga /start bossin, keyin @username yoki Telegram ID sini kiriting:"
+        )
+        return
+
+    student = await db.set_student_parent(sid, ptg)
+    await state.clear()
+    if not student:
+        await message.answer("O'quvchi topilmadi.", reply_markup=admin_main_keyboard())
+        return
+
+    await safe_send_message(
+        bot,
+        ptg,
+        f"✅ <b>O'qituvchi sizni farzandingizga biriktirdi!</b>\n\n"
+        f"Endi <b>{esc(student['full_name'])}</b> ({esc(student['grade'])}) ning "
+        f"kunlik davomati, uyga vazifalari va oylik to'lov eslatmalari shu botga kelib turadi.",
+        reply_markup=parent_menu_keyboard(),
+    )
+    await message.answer(
+        f"✅ <b>{esc(student['full_name'])}</b> ga ota-ona (ID: <code>{ptg}</code>) muvaffaqiyatli biriktirildi!",
+        parse_mode="HTML",
+        reply_markup=admin_main_keyboard(),
+    )
 
 
 # ==================== O'QUVCHILAR RO'YXATI, TAHRIRLASH, O'CHIRISH ====================
@@ -322,8 +548,8 @@ async def _render_students_page(page: int) -> tuple[str, InlineKeyboardMarkup]:
 
     text = (
         f"👥 <b>Tasdiqlangan o'quvchilar ({total} ta)</b> — Sahifa {page + 1}/{total_pages}\n"
-        "<i>🔗 = ota-ona botga ulangan | ⏳ = hali ulanmagan\n"
-        "Tahrirlash, eslatma yuborish yoki o'chirish uchun o'quvchini tanlang:</i>"
+        "<i>🔗 = ota-ona biriktirilgan | ⏳ = hali biriktirilmagan\n"
+        "Ota-ona biriktirish, tahrirlash yoki o'chirish uchun o'quvchini tanlang:</i>"
     )
     return text, InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -353,11 +579,10 @@ async def _student_detail_view(student_id: int, page: int) -> tuple[str, InlineK
     if not s:
         return None
     level_label = MATH_LEVEL_LABELS.get(s["math_level"], s["math_level"])
-    invite_link = build_parent_invite_link(s["parent_link_token"])
     parent_status = (
-        "✅ Botga ulangan"
+        f"✅ Biriktirilgan (ID: <code>{s['parent_telegram_id']}</code>)"
         if s["parent_telegram_id"]
-        else f"⏳ Ulanmagan\n🔗 Taklif havolasi: {invite_link}"
+        else "⏳ Hali biriktirilmagan"
     )
     text = (
         f"👤 <b>{esc(s['full_name'])}</b>\n\n"
@@ -371,6 +596,12 @@ async def _student_detail_view(student_id: int, page: int) -> tuple[str, InlineK
     )
     kb = InlineKeyboardMarkup(
         inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="👨‍👩‍👧 Ota-onani biriktirish / almashtirish",
+                    callback_data=f"stu_bind_parent:{s['id']}:{page}",
+                )
+            ],
             [
                 InlineKeyboardButton(
                     text="✏️ Tahrirlash", callback_data=f"stu_edit_menu:{s['id']}:{page}"
@@ -638,7 +869,7 @@ async def process_personal_reminder(message: Message, state: FSMContext) -> None
         )
     else:
         await message.answer(
-            "⚠️ Yuborib bo'lmadi: na o'quvchi, na ota-ona hali botga ulanmagan.",
+            "⚠️ Yuborib bo'lmadi: na o'quvchi, na ota-ona hali biriktirilmagan.",
             reply_markup=admin_main_keyboard(),
         )
 
@@ -742,12 +973,21 @@ async def add_step_fee(message: Message, state: FSMContext) -> None:
         group_name=data["group_name"],
         monthly_fee=fee,
     )
-    invite_link = build_parent_invite_link(student["parent_link_token"])
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="👨‍👩‍👧 Ota-onani hoziroq biriktirish",
+                    callback_data=f"stu_bind_parent:{student['id']}:0",
+                )
+            ]
+        ]
+    )
     await message.answer(
         f"✅ <b>O'quvchi muvaffaqiyatli qo'shildi!</b>\n\n"
         f"👤 {esc(student['full_name'])} ({esc(student['grade'])}, {esc(student['group_name'])})\n"
-        f"💰 Oylik to'lov: {format_sum(student['monthly_fee'])}\n\n"
-        f"👨‍👩‍👧 Ota-onasini botga ulash uchun quyidagi havolani yuboring:\n{invite_link}",
+        f"💰 Oylik to'lov: {format_sum(student['monthly_fee'])}",
         parse_mode="HTML",
         reply_markup=admin_main_keyboard(),
     )
+    await message.answer("Ota-onasini biriktirish uchun bosing:", reply_markup=kb)

@@ -3,97 +3,88 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
     CallbackQuery,
-    KeyboardButton,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
     Message,
-    ReplyKeyboardMarkup,
     ReplyKeyboardRemove,
 )
 
+from app.bot import bot
 from app.database import db
-from app.handlers.common import parent_menu_keyboard
-from app.utils import ATTENDANCE_LABELS, HOMEWORK_LABELS, esc, normalize_uz_phone
+from app.handlers.student import cancel_keyboard
+from app.utils import ATTENDANCE_LABELS, HOMEWORK_LABELS, esc, safe_send_message
 
 router = Router()
 
 
-class ParentLink(StatesGroup):
-    waiting_phone = State()
-
-
-def parent_phone_keyboard() -> ReplyKeyboardMarkup:
-    return ReplyKeyboardMarkup(
-        keyboard=[
-            [KeyboardButton(text="📱 Telefon raqamimni yuborish", request_contact=True)],
-            [KeyboardButton(text="❌ Bekor qilish")],
-        ],
-        resize_keyboard=True,
-        one_time_keyboard=True,
-    )
+class ParentRequest(StatesGroup):
+    waiting_child_name = State()
 
 
 @router.callback_query(F.data == "role:parent")
-async def start_parent_link(callback: CallbackQuery, state: FSMContext) -> None:
+async def start_parent_request(callback: CallbackQuery, state: FSMContext) -> None:
     await callback.answer()
-    await state.set_state(ParentLink.waiting_phone)
+    user = callback.from_user
+    await db.upsert_bot_user(user.id, user.username or "", user.full_name or "")
+    await state.set_state(ParentRequest.waiting_child_name)
     await callback.message.answer(
         "👨‍👩‍👧 <b>Ota-ona sifatida ulanish</b>\n\n"
-        "Farzandingiz ro'yxatdan o'tayotganda kiritgan telefon raqamingizni yuboring.\n"
-        "Pastdagi <b>📱 Telefon raqamimni yuborish</b> tugmasini bosing yoki raqamni yozing "
-        "(<code>+998901234567</code>):",
+        "Farzandingizning <b>ism va familiyasini</b> yozib yuboring "
+        "(telefon raqam mos kelishi shart emas — o'qituvchi/admin o'zi biriktirib beradi):",
         parse_mode="HTML",
-        reply_markup=parent_phone_keyboard(),
+        reply_markup=cancel_keyboard(),
     )
 
 
-@router.message(F.text == "🔄 Yana farzand ulash (telefon raqam bilan)")
-async def relink_parent(message: Message, state: FSMContext) -> None:
-    await state.set_state(ParentLink.waiting_phone)
-    await message.answer(
-        "📱 Farzandingiz ko'rsatgan telefon raqamingizni yuboring:",
-        reply_markup=parent_phone_keyboard(),
-    )
-
-
-@router.message(ParentLink.waiting_phone)
-async def process_parent_phone_link(message: Message, state: FSMContext) -> None:
-    raw = message.contact.phone_number if message.contact else (message.text or "")
-    phone = normalize_uz_phone(raw)
-    if not phone:
-        await message.answer(
-            "⚠️ Raqam noto'g'ri formatda. Masalan: <code>+998901234567</code>",
-            parse_mode="HTML",
-        )
+@router.message(ParentRequest.waiting_child_name)
+async def process_parent_request(message: Message, state: FSMContext) -> None:
+    child_name = (message.text or "").strip()
+    if len(child_name) < 2:
+        await message.answer("⚠️ Iltimos, farzandingizning ism-familiyasini yozing.")
         return
 
-    matched = await db.link_parent_by_phone(phone, message.from_user.id)
+    user = message.from_user
+    await db.upsert_bot_user(user.id, user.username or "", user.full_name or "")
     await state.clear()
 
-    if not matched:
-        await message.answer(
-            f"❌ <code>{esc(phone)}</code> raqami bo'yicha o'quvchi topilmadi.\n"
-            "Avval farzandingiz ro'yxatdan o'tganiga ishonch hosil qiling yoki o'qituvchi bergan havolani bosing.",
-            parse_mode="HTML",
-            reply_markup=ReplyKeyboardRemove(),
-        )
-        return
-
-    names = "\n".join(
-        f"• <b>{esc(s['full_name'])}</b> ({esc(s['grade'])})" for s in matched
-    )
     await message.answer(
-        "✅ <b>Muvaffaqiyatli ulandingiz!</b>\n\n"
-        f"Bog'langan farzand(lar):\n{names}\n\n"
-        "Endi har kuni darsga kelgani, uyga vazifa holati va oylik to'lov eslatmalari shu botga keladi.",
+        "✅ <b>So'rovingiz o'qituvchi (admin) ga yuborildi!</b>\n\n"
+        "Admin sizni farzandingizga biriktirishi bilan botdan tasdiq xabari keladi "
+        "va kunlik hisobotlar avtomatik yuborila boshlaydi.",
         parse_mode="HTML",
-        reply_markup=parent_menu_keyboard(),
+        reply_markup=ReplyKeyboardRemove(),
     )
+
+    # Adminlarga darhol xabar + farzandni tanlab 1 bosishda biriktirish tugmasi
+    uname = f"@{user.username}" if user.username else "username yo'q"
+    admin_text = (
+        "👨‍👩‍👧 <b>Yangi ota-ona ulanish so'rovi!</b>\n\n"
+        f"👤 <b>Ota-ona:</b> {esc(user.full_name)} ({esc(uname)})\n"
+        f"🆔 <b>ID:</b> <code>{user.id}</code>\n"
+        f"🎓 <b>Farzandi:</b> {esc(child_name)}\n\n"
+        "Qaysi o'quvchiga biriktirasiz?"
+    )
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="🔗 O'quvchini tanlab biriktirish",
+                    callback_data=f"pbind_choose:{user.id}:0",
+                )
+            ]
+        ]
+    )
+    for admin_id in await db.get_all_admin_ids():
+        await safe_send_message(bot, admin_id, admin_text, reply_markup=kb)
 
 
 @router.message(F.text == "📊 Farzandimning oxirgi hisobotlari")
 async def show_parent_reports(message: Message) -> None:
     children = await db.get_children_of_parent(message.from_user.id)
     if not children:
-        await message.answer("Sizga hali farzand bog'lanmagan. /start bosib ulaning.")
+        await message.answer(
+            "Sizga hali farzand biriktirilmagan. /start bosib adminga ulanish so'rovini yuboring."
+        )
         return
 
     parts = []

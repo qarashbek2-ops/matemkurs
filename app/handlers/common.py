@@ -14,7 +14,6 @@ from app.config import settings
 from app.database import db
 from app.utils import (
     MATH_LEVEL_LABELS,
-    build_parent_invite_link,
     esc,
 )
 
@@ -44,7 +43,7 @@ def role_selection_keyboard() -> InlineKeyboardMarkup:
             ],
             [
                 InlineKeyboardButton(
-                    text="👨‍👩‍👧 Men ota-onaman (Farzandimni ulash)",
+                    text="👨‍👩‍👧 Men ota-onaman (Adminga ulanish so'rovi)",
                     callback_data="role:parent",
                 )
             ],
@@ -56,7 +55,6 @@ def parent_menu_keyboard() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
         keyboard=[
             [KeyboardButton(text="📊 Farzandimning oxirgi hisobotlari")],
-            [KeyboardButton(text="🔄 Yana farzand ulash (telefon raqam bilan)")],
             [KeyboardButton(text="ℹ️ Bot haqida")],
         ],
         resize_keyboard=True,
@@ -69,7 +67,9 @@ async def cmd_start(message: Message, command: CommandObject, state: FSMContext)
     user = message.from_user
     args = (command.args or "").strip()
 
-    # 1) Ota-ona maxsus taklif havolasi orqali kirgan bo'lsa
+    await db.upsert_bot_user(user.id, user.username or "", user.full_name or "")
+
+    # 1) Ota-ona havolasi faqat admin tasdiqlagan o'quvchilar uchun ishlaydi
     if args.startswith("parent_"):
         token = args[len("parent_") :].strip()
         student = await db.link_parent_by_token(token, user.id)
@@ -83,8 +83,8 @@ async def cmd_start(message: Message, command: CommandObject, state: FSMContext)
             )
             return
         await message.answer(
-            "⚠️ Taklif havolasi eskirgan yoki noto'g'ri.\n"
-            "Quyidagi tugma orqali telefon raqamingiz bilan ulaning:",
+            "⚠️ Havola yaroqsiz yoki o'quvchi hali admin tomonidan tasdiqlanmagan.\n"
+            "Quyidagi tugma orqali adminga ulanish so'rovini yuborishingiz mumkin:",
             reply_markup=role_selection_keyboard(),
         )
         return
@@ -97,7 +97,7 @@ async def cmd_start(message: Message, command: CommandObject, state: FSMContext)
             f"👋 Xush kelibsiz, <b>{esc(user.full_name)}</b>!\n"
             f"👥 Tasdiqlangan o'quvchilar: <b>{stats['total_approved']}</b>\n"
             f"⏳ Yangi arizalar: <b>{stats['pending_count']}</b>\n"
-            f"👨‍👩‍👧 Ulangan ota-onalar: <b>{stats['parents_linked']}</b>\n"
+            f"👨‍👩‍👧 Biriktirilgan ota-onalar: <b>{stats['parents_linked']}</b>\n"
             f"💳 Joriy oyda to'lamaganlar: <b>{stats['unpaid_this_month']}</b>\n\n"
             f"Quyidagi menyudan kerakli bo'limni tanlang:\n"
             f"<i>Yaratuvchi: {esc(settings.creator_name)} ({esc(settings.creator_username)})</i>",
@@ -106,7 +106,7 @@ async def cmd_start(message: Message, command: CommandObject, state: FSMContext)
         )
         return
 
-    # 3) Allaqachon ulangan ota-ona
+    # 3) Admin tomonidan farzandiga biriktirilgan ota-ona
     children = await db.get_children_of_parent(user.id)
     if children:
         names = ", ".join(f"<b>{esc(c['full_name'])}</b>" for c in children)
@@ -120,7 +120,7 @@ async def cmd_start(message: Message, command: CommandObject, state: FSMContext)
         )
         return
 
-    # 4) Allaqachon ro'yxatdan o'tgan o'quvchi
+    # 4) Allaqachon ro'yxatdan o'tgan o'quvchi (tasdiqlanmaguncha havola ko'rsatilmaydi)
     student = await db.get_student_by_telegram_id(user.id)
     if student:
         status_map = {
@@ -128,17 +128,6 @@ async def cmd_start(message: Message, command: CommandObject, state: FSMContext)
             "approved": f"✅ Siz kursga tasdiqlangansiz! Guruh: <b>{esc(student['group_name'])}</b>",
             "rejected": "❌ Arizangiz rad etilgan. Qaytadan ro'yxatdan o'tishingiz mumkin.",
         }
-        invite_link = build_parent_invite_link(student["parent_link_token"])
-        parent_status = (
-            "✅ Ota-onangiz botga ulangan."
-            if student["parent_telegram_id"]
-            else (
-                "⏳ Ota-onangiz hali botga ulanmagan.\n"
-                f"Quyidagi havolani ota-onangizga yuboring (1 klikda ulanadi):\n{invite_link}"
-                if invite_link
-                else "⏳ Ota-onangiz botga kirib, telefon raqamini yuborishi kerak."
-            )
-        )
         level_label = MATH_LEVEL_LABELS.get(student["math_level"], student["math_level"])
         kb = None
         if student["status"] == "rejected":
@@ -156,8 +145,7 @@ async def cmd_start(message: Message, command: CommandObject, state: FSMContext)
             f"👋 Salom, <b>{esc(student['full_name'])}</b>!\n\n"
             f"📌 Holat: {status_map.get(student['status'], student['status'])}\n"
             f"🏫 Sinf: {esc(student['grade'])}\n"
-            f"📐 Daraja: {esc(level_label)}\n\n"
-            f"{parent_status}",
+            f"📐 Daraja: {esc(level_label)}",
             parse_mode="HTML",
             reply_markup=kb,
         )

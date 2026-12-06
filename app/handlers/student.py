@@ -15,7 +15,6 @@ from app.bot import bot
 from app.database import db
 from app.utils import (
     MATH_LEVEL_LABELS,
-    build_parent_invite_link,
     esc,
     normalize_uz_phone,
     safe_send_message,
@@ -137,7 +136,7 @@ async def process_student_phone(message: Message, state: FSMContext) -> None:
     await state.set_state(StudentReg.parent_phone)
     await message.answer(
         "3/5. <b>Ota-onangizning telefon raqamini</b> yozing:\n"
-        "<i>(Kunlik davomat, uyga vazifa va oylik to'lov eslatmalari shu raqamga ulanadi. Masalan: +998901234567)</i>",
+        "<i>(Masalan: +998901234567)</i>",
         parse_mode="HTML",
         reply_markup=cancel_keyboard(),
     )
@@ -234,23 +233,13 @@ async def submit_registration(callback: CallbackQuery, state: FSMContext) -> Non
         math_level=data["math_level"],
     )
 
-    invite_link = build_parent_invite_link(student["parent_link_token"])
-    parent_step = (
-        f"\n\n👨‍👩‍👧 <b>Ota-onangizni botga ulang:</b>\n"
-        f"Kunlik davomat va uyga vazifa hisobotlari ota-onangizga borishi uchun "
-        f"ushbu havolani ota-onangizga yuboring:\n{invite_link}"
-        if invite_link
-        else "\n\n👨‍👩‍👧 Ota-onangiz ham botga kirib, 'Men ota-onaman' tugmasini bosib raqamini yuborishi kerak."
-    )
-
+    # Tasdiqlanmaguncha ota-ona havolasi berilmaydi!
     await callback.message.edit_text(
         "🎉 <b>Arizangiz qabul qilindi!</b>\n\n"
-        "O'qituvchi (admin) ma'lumotlaringizni tekshirib tasdiqlagach, sizga xabar keladi."
-        f"{parent_step}",
+        "O'qituvchi (admin) ma'lumotlaringizni tekshirib tasdiqlagach, sizga xabar keladi.",
         parse_mode="HTML",
     )
 
-    # Barcha adminlarga darhol xabar yuborish
     level_label = MATH_LEVEL_LABELS.get(student["math_level"], student["math_level"])
     admin_text = (
         "🆕 <b>Yangi o'quvchi ro'yxatdan o'tdi!</b>\n\n"
