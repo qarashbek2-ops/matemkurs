@@ -36,7 +36,7 @@ async def send_monthly_payment_reminders(
         if not force and item["last_reminded_at"] is not None:
             skipped += 1
             continue
-        parent_tg = item["parent_telegram_id"]
+        parent_tg = item["parent_telegram_id"] or item.get("student_telegram_id")
         if not parent_tg:
             unlinked += 1
             continue

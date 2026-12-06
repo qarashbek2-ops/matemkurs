@@ -30,6 +30,13 @@ CREATE TABLE IF NOT EXISTS admin_users (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+CREATE TABLE IF NOT EXISTS bot_users (
+    telegram_id BIGINT PRIMARY KEY,
+    username TEXT DEFAULT '',
+    full_name TEXT DEFAULT '',
+    last_seen TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 CREATE TABLE IF NOT EXISTS students (
     id SERIAL PRIMARY KEY,
     student_telegram_id BIGINT UNIQUE,
@@ -129,7 +136,47 @@ class Database:
             await self.pool.close()
             self.pool = None
 
-    # --- Admins (Parol orqali kirgan adminlar) ---
+    # --- Bot Users (ota-onani admin biriktirishi uchun) ---
+    async def upsert_bot_user(
+        self, telegram_id: int, username: str = "", full_name: str = ""
+    ) -> None:
+        async with self.pool.acquire() as conn:
+            await conn.execute(
+                """
+                INSERT INTO bot_users (telegram_id, username, full_name, last_seen)
+                VALUES ($1, $2, $3, NOW())
+                ON CONFLICT (telegram_id)
+                DO UPDATE SET
+                    username = EXCLUDED.username,
+                    full_name = EXCLUDED.full_name,
+                    last_seen = NOW()
+                """,
+                telegram_id,
+                (username or "").lstrip("@").lower(),
+                full_name or "",
+            )
+
+    async def list_recent_bot_users(self, limit: int = 15) -> list[dict]:
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT * FROM bot_users ORDER BY last_seen DESC LIMIT $1", limit
+            )
+            return [dict(r) for r in rows]
+
+    async def find_bot_user(self, query: str) -> dict | None:
+        q = query.strip().lstrip("@").lower()
+        async with self.pool.acquire() as conn:
+            if q.isdigit():
+                row = await conn.fetchrow(
+                    "SELECT * FROM bot_users WHERE telegram_id=$1", int(q)
+                )
+            else:
+                row = await conn.fetchrow(
+                    "SELECT * FROM bot_users WHERE LOWER(username)=$1", q
+                )
+            return dict(row) if row else None
+
+    # --- Admins ---
     async def register_admin_user(
         self, telegram_id: int, username: str = "", full_name: str = ""
     ) -> None:
@@ -194,6 +241,23 @@ class Database:
             row = await conn.fetchrow("SELECT * FROM students WHERE id=$1", student_id)
             return dict(row) if row else None
 
+    async def set_student_parent(
+        self, student_id: int, parent_telegram_id: int | None
+    ) -> dict | None:
+        """Admin tomonidan o'quvchiga ota-ona Telegram akkauntini to'g'ridan-to'g'ri biriktirish."""
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                """
+                UPDATE students
+                SET parent_telegram_id=$2
+                WHERE id=$1
+                RETURNING *
+                """,
+                student_id,
+                parent_telegram_id,
+            )
+            return dict(row) if row else None
+
     async def create_or_update_student_registration(
         self,
         student_telegram_id: int,
@@ -205,14 +269,6 @@ class Database:
     ) -> dict:
         token = secrets.token_urlsafe(8)
         async with self.pool.acquire() as conn:
-            existing_parent_tg = await conn.fetchval(
-                """
-                SELECT parent_telegram_id FROM students
-                WHERE parent_phone=$1 AND parent_telegram_id IS NOT NULL
-                LIMIT 1
-                """,
-                parent_phone,
-            )
             existing = await conn.fetchrow(
                 "SELECT id FROM students WHERE student_telegram_id=$1",
                 student_telegram_id,
@@ -224,9 +280,8 @@ class Database:
                     SET full_name=$2,
                         student_phone=$3,
                         parent_phone=$4,
-                        parent_telegram_id=COALESCE(parent_telegram_id, $5),
-                        grade=$6,
-                        math_level=$7,
+                        grade=$5,
+                        math_level=$6,
                         status='pending'
                     WHERE student_telegram_id=$1
                     RETURNING *
@@ -235,7 +290,6 @@ class Database:
                     full_name,
                     student_phone,
                     parent_phone,
-                    existing_parent_tg,
                     grade,
                     math_level,
                 )
@@ -247,14 +301,13 @@ class Database:
                         parent_phone, parent_telegram_id, parent_link_token,
                         grade, math_level, monthly_fee, status
                     )
-                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending')
+                    VALUES ($1, $2, $3, $4, NULL, $5, $6, $7, $8, 'pending')
                     RETURNING *
                     """,
                     student_telegram_id,
                     full_name,
                     student_phone,
                     parent_phone,
-                    existing_parent_tg,
                     token,
                     grade,
                     math_level,
@@ -275,14 +328,6 @@ class Database:
         token = secrets.token_urlsafe(8)
         fee = monthly_fee if monthly_fee is not None else settings.default_monthly_fee
         async with self.pool.acquire() as conn:
-            existing_parent_tg = await conn.fetchval(
-                """
-                SELECT parent_telegram_id FROM students
-                WHERE parent_phone=$1 AND parent_telegram_id IS NOT NULL
-                LIMIT 1
-                """,
-                parent_phone,
-            )
             row = await conn.fetchrow(
                 """
                 INSERT INTO students (
@@ -290,13 +335,12 @@ class Database:
                     parent_phone, parent_telegram_id, parent_link_token,
                     grade, math_level, group_name, monthly_fee, status, approved_at
                 )
-                VALUES (NULL, $1, $2, $3, $4, $5, $6, $7, $8, $9, 'approved', NOW())
+                VALUES (NULL, $1, $2, $3, NULL, $4, $5, $6, $7, $8, 'approved', NOW())
                 RETURNING *
                 """,
                 full_name,
                 student_phone,
                 parent_phone,
-                existing_parent_tg,
                 token,
                 grade,
                 math_level,
@@ -328,38 +372,13 @@ class Database:
                 """
                 UPDATE students
                 SET parent_telegram_id=$2
-                WHERE parent_link_token=$1
+                WHERE parent_link_token=$1 AND status='approved'
                 RETURNING *
                 """,
                 token,
                 parent_tg_id,
             )
-            if row:
-                await conn.execute(
-                    """
-                    UPDATE students
-                    SET parent_telegram_id=$2
-                    WHERE parent_phone=$1 AND parent_telegram_id IS NULL
-                    """,
-                    row["parent_phone"],
-                    parent_tg_id,
-                )
-                return dict(row)
-            return None
-
-    async def link_parent_by_phone(self, phone: str, parent_tg_id: int) -> list[dict]:
-        async with self.pool.acquire() as conn:
-            rows = await conn.fetch(
-                """
-                UPDATE students
-                SET parent_telegram_id=$2
-                WHERE parent_phone=$1
-                RETURNING *
-                """,
-                phone,
-                parent_tg_id,
-            )
-            return [dict(r) for r in rows]
+            return dict(row) if row else None
 
     async def get_children_of_parent(self, parent_tg_id: int) -> list[dict]:
         async with self.pool.acquire() as conn:
@@ -561,7 +580,8 @@ class Database:
                     s.grade,
                     s.group_name,
                     s.parent_phone,
-                    s.parent_telegram_id
+                    s.parent_telegram_id,
+                    s.student_telegram_id
                 FROM payments p
                 JOIN students s ON s.id = p.student_id
                 WHERE p.month_key = $1 AND s.status = 'approved'
