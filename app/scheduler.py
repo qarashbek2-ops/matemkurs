@@ -10,6 +10,7 @@ from app.utils import (
     build_payment_reminder_message,
     current_month_key,
     safe_send_message,
+    today_tashkent,
 )
 
 logger = logging.getLogger(__name__)
@@ -44,7 +45,6 @@ async def send_monthly_payment_reminders(
         text = build_payment_reminder_message(
             student_name=item["full_name"],
             month_key=target_month,
-            amount=item["amount"],
             custom_note=custom_note,
         )
         ok, detail = await safe_send_message(bot, parent_tg, text)
@@ -70,16 +70,28 @@ async def send_monthly_payment_reminders(
     }
 
 
-async def _scheduled_payment_job() -> None:
+async def _daily_check_payment_job() -> None:
+    """Har kuni 09:00 da tekshiradi: agar bugun admin belgilagan sana bo'lsa, avtomatik eslatma yuboradi."""
     enabled = await db.get_setting("auto_payment_reminder", "true")
     if enabled != "true":
+        return
+
+    day_str = await db.get_setting(
+        "auto_payment_reminder_day", str(settings.auto_payment_reminder_day)
+    )
+    try:
+        target_day = int(day_str)
+    except ValueError:
+        target_day = settings.auto_payment_reminder_day
+
+    if today_tashkent().day != target_day:
         return
 
     result = await send_monthly_payment_reminders(force=False)
     summary = (
         f"🔔 <b>Avtomatik oylik to'lov eslatmasi ({result['month_key']})</b>\n\n"
         f"✅ Yuborildi: {result['sent']} ta\n"
-        f"⏳ Ota-ona botga ulanmagan: {result['unlinked']} ta\n"
+        f"⏳ Botga ulanmagan: {result['unlinked']} ta\n"
         f"⚠️ Xatolik: {result['failed']} ta"
     )
     for admin_id in await db.get_all_admin_ids():
@@ -89,14 +101,10 @@ async def _scheduled_payment_job() -> None:
 def start_scheduler() -> None:
     if scheduler.running:
         return
+    # Har kuni 09:00 (Toshkent vaqti) da admin tanlagan sanani tekshiradi
     scheduler.add_job(
-        _scheduled_payment_job,
-        trigger=CronTrigger(
-            day=settings.auto_payment_reminder_day,
-            hour=9,
-            minute=0,
-            timezone=TASHKENT_TZ,
-        ),
+        _daily_check_payment_job,
+        trigger=CronTrigger(hour=9, minute=0, timezone=TASHKENT_TZ),
         id="monthly_payment_reminder",
         replace_existing=True,
     )

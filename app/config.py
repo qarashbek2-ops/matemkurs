@@ -37,12 +37,7 @@ def load_settings() -> Settings:
     admin_password = os.getenv("ADMIN_PASSWORD", DEFAULT_ADMIN_PASSWORD).strip()
     webhook_url = os.getenv("WEBHOOK_URL", "").strip().rstrip("/")
     webhook_secret = os.getenv("WEBHOOK_SECRET", "oquv_markaz_secret_2026").strip()
-    center_name = os.getenv("CENTER_NAME", "Matematika O'quv Markazi").strip()
-
-    try:
-        default_fee = int(os.getenv("DEFAULT_MONTHLY_FEE", "400000"))
-    except ValueError:
-        default_fee = 400000
+    center_name = os.getenv("CENTER_NAME", "Progress O'quv Markazi").strip()
 
     try:
         reminder_day = int(os.getenv("AUTO_PAYMENT_REMINDER_DAY", "25"))
@@ -58,7 +53,7 @@ def load_settings() -> Settings:
         webhook_url=webhook_url,
         webhook_secret=webhook_secret,
         center_name=center_name,
-        default_monthly_fee=default_fee,
+        default_monthly_fee=0,
         auto_payment_reminder_day=reminder_day,
     )
 

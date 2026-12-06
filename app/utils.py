@@ -68,10 +68,6 @@ def format_month_uz(month_key: str) -> str:
         return month_key
 
 
-def format_sum(amount: int) -> str:
-    return f"{amount:,}".replace(",", " ") + " so'm"
-
-
 def normalize_uz_phone(raw: str) -> str | None:
     if not raw:
         return None
@@ -192,7 +188,6 @@ def build_daily_parent_message(
 def build_payment_reminder_message(
     student_name: str,
     month_key: str,
-    amount: int,
     custom_note: str | None = None,
 ) -> str:
     month_label = format_month_uz(month_key)
@@ -202,9 +197,8 @@ def build_payment_reminder_message(
         "Assalomu alaykum!",
         f"👤 <b>O'quvchi:</b> {esc(student_name)}",
         f"🗓 <b>Oy:</b> {esc(month_label)}",
-        f"💰 <b>To'lov summasi:</b> {format_sum(amount)}",
         "",
-        "Iltimos, oy oxirigacha oylik kurs to'lovini amalga oshirishni unutmang.",
+        "Iltimos, oylik kurs to'lovini o'z vaqtida amalga oshirishni unutmang.",
     ]
     if custom_note and custom_note.strip():
         lines.append(f"ℹ️ <b>Qo'shimcha:</b> {esc(custom_note.strip())}")
