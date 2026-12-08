@@ -39,7 +39,7 @@ CREATE TABLE IF NOT EXISTS bot_users (
 
 CREATE TABLE IF NOT EXISTS students (
     id SERIAL PRIMARY KEY,
-    student_telegram_id BIGINT UNIQUE,
+    student_telegram_id BIGINT,
     full_name TEXT NOT NULL,
     student_phone TEXT NOT NULL,
     parent_phone TEXT NOT NULL,
@@ -48,13 +48,17 @@ CREATE TABLE IF NOT EXISTS students (
     grade TEXT NOT NULL,
     math_level TEXT NOT NULL,
     group_name TEXT DEFAULT 'Umumiy',
-    monthly_fee INTEGER NOT NULL DEFAULT 400000,
+    monthly_fee INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'pending', -- pending | approved | rejected
     admin_note TEXT DEFAULT '',
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     approved_at TIMESTAMPTZ
 );
 
+-- Bitta Telegram akkauntdan 2-3 ta farzand qo'shish uchun eski UNIQUE cheklovini olib tashlaymiz
+ALTER TABLE students DROP CONSTRAINT IF EXISTS students_student_telegram_id_key;
+
+CREATE INDEX IF NOT EXISTS idx_students_student_tg ON students (student_telegram_id);
 CREATE INDEX IF NOT EXISTS idx_students_parent_phone ON students (parent_phone);
 CREATE INDEX IF NOT EXISTS idx_students_parent_tg ON students (parent_telegram_id);
 CREATE INDEX IF NOT EXISTS idx_students_status ON students (status);
@@ -78,7 +82,7 @@ CREATE TABLE IF NOT EXISTS payments (
     id SERIAL PRIMARY KEY,
     student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
     month_key TEXT NOT NULL,
-    amount INTEGER NOT NULL,
+    amount INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'unpaid',
     paid_at TIMESTAMPTZ,
     last_reminded_at TIMESTAMPTZ,
@@ -136,7 +140,7 @@ class Database:
             await self.pool.close()
             self.pool = None
 
-    # --- Bot Users (ota-onani admin biriktirishi uchun) ---
+    # --- Bot Users ---
     async def upsert_bot_user(
         self, telegram_id: int, username: str = "", full_name: str = ""
     ) -> None:
@@ -232,7 +236,8 @@ class Database:
     async def get_student_by_telegram_id(self, tg_id: int) -> dict | None:
         async with self.pool.acquire() as conn:
             row = await conn.fetchrow(
-                "SELECT * FROM students WHERE student_telegram_id=$1", tg_id
+                "SELECT * FROM students WHERE student_telegram_id=$1 ORDER BY id DESC LIMIT 1",
+                tg_id,
             )
             return dict(row) if row else None
 
@@ -244,7 +249,6 @@ class Database:
     async def set_student_parent(
         self, student_id: int, parent_telegram_id: int | None
     ) -> dict | None:
-        """Admin tomonidan o'quvchiga ota-ona Telegram akkauntini to'g'ridan-to'g'ri biriktirish."""
         async with self.pool.acquire() as conn:
             row = await conn.fetchrow(
                 """
@@ -267,52 +271,28 @@ class Database:
         grade: str,
         math_level: str,
     ) -> dict:
+        """Har safar yangi o'quvchi (farzand) yozuvini qo'shadi — bitta akkauntdan 2-3 farzand qo'shish mumkin."""
         token = secrets.token_urlsafe(8)
         async with self.pool.acquire() as conn:
-            existing = await conn.fetchrow(
-                "SELECT id FROM students WHERE student_telegram_id=$1",
+            row = await conn.fetchrow(
+                """
+                INSERT INTO students (
+                    student_telegram_id, full_name, student_phone,
+                    parent_phone, parent_telegram_id, parent_link_token,
+                    grade, math_level, monthly_fee, status
+                )
+                VALUES ($1, $2, $3, $4, NULL, $5, $6, $7, $8, 'pending')
+                RETURNING *
+                """,
                 student_telegram_id,
+                full_name,
+                student_phone,
+                parent_phone,
+                token,
+                grade,
+                math_level,
+                settings.default_monthly_fee,
             )
-            if existing:
-                row = await conn.fetchrow(
-                    """
-                    UPDATE students
-                    SET full_name=$2,
-                        student_phone=$3,
-                        parent_phone=$4,
-                        grade=$5,
-                        math_level=$6,
-                        status='pending'
-                    WHERE student_telegram_id=$1
-                    RETURNING *
-                    """,
-                    student_telegram_id,
-                    full_name,
-                    student_phone,
-                    parent_phone,
-                    grade,
-                    math_level,
-                )
-            else:
-                row = await conn.fetchrow(
-                    """
-                    INSERT INTO students (
-                        student_telegram_id, full_name, student_phone,
-                        parent_phone, parent_telegram_id, parent_link_token,
-                        grade, math_level, monthly_fee, status
-                    )
-                    VALUES ($1, $2, $3, $4, NULL, $5, $6, $7, $8, 'pending')
-                    RETURNING *
-                    """,
-                    student_telegram_id,
-                    full_name,
-                    student_phone,
-                    parent_phone,
-                    token,
-                    grade,
-                    math_level,
-                    settings.default_monthly_fee,
-                )
             return dict(row)
 
     async def add_student_manually(
@@ -381,9 +361,14 @@ class Database:
             return dict(row) if row else None
 
     async def get_children_of_parent(self, parent_tg_id: int) -> list[dict]:
+        """Ota-onaga bog'langan YOKI shu akkauntdan ro'yxatdan o'tkazilgan barcha farzandlarni qaytaradi."""
         async with self.pool.acquire() as conn:
             rows = await conn.fetch(
-                "SELECT * FROM students WHERE parent_telegram_id=$1 ORDER BY id ASC",
+                """
+                SELECT * FROM students
+                WHERE parent_telegram_id=$1 OR student_telegram_id=$1
+                ORDER BY id ASC
+                """,
                 parent_tg_id,
             )
             return [dict(r) for r in rows]
@@ -475,7 +460,7 @@ class Database:
             )
             return dict(row) if row else None
 
-    # --- Daily Logs ---
+    # --- Daily Logs & Student Statistics ---
     async def get_daily_logs_for_date(self, log_date: date) -> list[dict]:
         async with self.pool.acquire() as conn:
             rows = await conn.fetch(
@@ -548,6 +533,36 @@ class Database:
                 limit,
             )
             return [dict(r) for r in rows]
+
+    async def get_student_stats(self, student_id: int) -> dict:
+        """Farzandning umumiy davomat va uyga vazifa statistikasini hisoblaydi."""
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                """
+                SELECT
+                    COUNT(*) AS total_lessons,
+                    COUNT(*) FILTER (WHERE attendance = 'present') AS present_cnt,
+                    COUNT(*) FILTER (WHERE attendance = 'late') AS late_cnt,
+                    COUNT(*) FILTER (WHERE attendance = 'absent') AS absent_cnt,
+                    COUNT(*) FILTER (WHERE homework = 'done') AS hw_done,
+                    COUNT(*) FILTER (WHERE homework = 'partial') AS hw_partial,
+                    COUNT(*) FILTER (WHERE homework = 'not_done') AS hw_not_done,
+                    COUNT(*) FILTER (WHERE homework = 'none') AS hw_none
+                FROM daily_logs
+                WHERE student_id = $1
+                """,
+                student_id,
+            )
+            return dict(row) if row else {
+                "total_lessons": 0,
+                "present_cnt": 0,
+                "late_cnt": 0,
+                "absent_cnt": 0,
+                "hw_done": 0,
+                "hw_partial": 0,
+                "hw_not_done": 0,
+                "hw_none": 0,
+            }
 
     # --- Payments ---
     async def ensure_month_payments(self, month_key: str) -> None:
