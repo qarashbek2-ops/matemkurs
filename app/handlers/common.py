@@ -12,7 +12,7 @@ from aiogram.types import (
 
 from app.config import settings
 from app.database import db
-from app.utils import MATH_LEVEL_LABELS, esc
+from app.utils import esc
 
 router = Router()
 
@@ -34,7 +34,7 @@ def role_selection_keyboard() -> InlineKeyboardMarkup:
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text="🎓 Men yangi o'quvchiman (Ro'yxatdan o'tish)",
+                    text="🎓 Yangi o'quvchi / farzand ro'yxatdan o'tkazish",
                     callback_data="role:student",
                 )
             ],
@@ -51,7 +51,8 @@ def role_selection_keyboard() -> InlineKeyboardMarkup:
 def parent_menu_keyboard() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
         keyboard=[
-            [KeyboardButton(text="📊 Farzandimning oxirgi hisobotlari")],
+            [KeyboardButton(text="👨‍👩‍👧 Farzandlarim")],
+            [KeyboardButton(text="➕ Yana farzand qo'shish")],
             [KeyboardButton(text="ℹ️ Bot haqida")],
         ],
         resize_keyboard=True,
@@ -74,14 +75,15 @@ async def cmd_start(message: Message, command: CommandObject, state: FSMContext)
             await message.answer(
                 f"✅ <b>Muvaffaqiyatli ulandingiz!</b>\n\n"
                 f"Endi <b>{esc(student['full_name'])}</b> ({esc(student['grade'])}) ning "
-                f"kunlik davomati, uyga vazifalari va oylik to'lov eslatmalari shu botga kelib turadi.",
+                f"kunlik davomati, uyga vazifalari va oylik to'lov eslatmalari shu botga kelib turadi.\n\n"
+                f"Pastdagi <b>👨‍👩‍👧 Farzandlarim</b> bo'limidan istalgan vaqtda statistikani ko'rishingiz mumkin.",
                 parse_mode="HTML",
                 reply_markup=parent_menu_keyboard(),
             )
             return
         await message.answer(
             "⚠️ Havola yaroqsiz yoki o'quvchi hali admin tomonidan tasdiqlanmagan.\n"
-            "Quyidagi tugma orqali adminga ulanish so'rovini yuborishingiz mumkin:",
+            "Quyidagi tugma orqali davom eting:",
             reply_markup=role_selection_keyboard(),
         )
         return
@@ -103,54 +105,29 @@ async def cmd_start(message: Message, command: CommandObject, state: FSMContext)
         )
         return
 
-    # 3) Admin tomonidan farzandiga biriktirilgan ota-ona
+    # 3) Foydalanuvchiga bog'langan yoki u ro'yxatdan o'tkazgan 1+ farzand bo'lsa
     children = await db.get_children_of_parent(user.id)
     if children:
-        names = ", ".join(f"<b>{esc(c['full_name'])}</b>" for c in children)
+        status_icons = {"approved": "✅", "pending": "⏳", "rejected": "❌"}
+        lines = [
+            f"{status_icons.get(c['status'], '•')} <b>{esc(c['full_name'])}</b> ({esc(c['grade'])})"
+            for c in children
+        ]
         await message.answer(
             f"👋 Assalomu alaykum! <b>{esc(settings.center_name)}</b> ga xush kelibsiz!\n\n"
-            f"👨‍👩‍👧 Farzand(lar): {names}\n"
-            f"Kunlik davomat, uyga vazifa va oylik to'lov xabarnomalari avtomatik kelib turadi.",
+            f"👨‍👩‍👧 <b>Sizning farzandlaringiz ({len(children)} ta):</b>\n"
+            + "\n".join(lines)
+            + "\n\nStatistika va kunlik hisobotlarni ko'rish uchun <b>👨‍👩‍👧 Farzandlarim</b> tugmasini bosing. "
+            "Yana farzand qo'shish uchun <b>➕ Yana farzand qo'shish</b> ni tanlang.",
             parse_mode="HTML",
             reply_markup=parent_menu_keyboard(),
         )
         return
 
-    # 4) Allaqachon ro'yxatdan o'tgan o'quvchi
-    student = await db.get_student_by_telegram_id(user.id)
-    if student:
-        status_map = {
-            "pending": "⏳ Arizangiz o'qituvchi (admin) tasdig'ini kutmoqda.",
-            "approved": f"✅ Siz kursga tasdiqlangansiz! Guruh: <b>{esc(student['group_name'])}</b>",
-            "rejected": "❌ Arizangiz rad etilgan. Qaytadan ro'yxatdan o'tishingiz mumkin.",
-        }
-        level_label = MATH_LEVEL_LABELS.get(student["math_level"], student["math_level"])
-        kb = None
-        if student["status"] == "rejected":
-            kb = InlineKeyboardMarkup(
-                inline_keyboard=[
-                    [
-                        InlineKeyboardButton(
-                            text="🔄 Qaytadan ro'yxatdan o'tish",
-                            callback_data="role:student",
-                        )
-                    ]
-                ]
-            )
-        await message.answer(
-            f"👋 Salom, <b>{esc(student['full_name'])}</b>!\n\n"
-            f"📌 Holat: {status_map.get(student['status'], student['status'])}\n"
-            f"🏫 Sinf: {esc(student['grade'])}\n"
-            f"📐 Daraja: {esc(level_label)}",
-            parse_mode="HTML",
-            reply_markup=kb,
-        )
-        return
-
-    # 5) Yangi foydalanuvchi
+    # 4) Yangi foydalanuvchi
     await message.answer(
         f"👋 Assalomu alaykum! <b>{esc(settings.center_name)}</b> ga xush kelibsiz!\n\n"
-        f"Davom etish uchun kim ekanligingizni tanlang:\n\n"
+        f"Davom etish uchun quyidagilardan birini tanlang:\n\n"
         f"<i>👨‍💻 Yaratuvchi: {esc(settings.creator_name)} ({esc(settings.creator_username)})</i>",
         parse_mode="HTML",
         reply_markup=role_selection_keyboard(),
@@ -164,8 +141,8 @@ async def cmd_about(message: Message) -> None:
         f"🏫 <b>{esc(settings.center_name)}</b> rasmiy Telegram boti\n\n"
         f"📌 Vazifalari:\n"
         f"• Yangi o'quvchilarni ro'yxatdan o'tkazish va tasdiqlash\n"
-        f"• Ota-onalarga kunlik davomat va uyga vazifa hisobotlarini yuborish\n"
-        f"• Oylik to'lov eslatmalari va markaz xabarnomalarini yetkazish\n\n"
+        f"• Har bir farzand bo'yicha kunlik davomat, uyga vazifa va statistika\n"
+        f"• Oylik to'lov eslatmalari va markaz xabarnomalari\n\n"
         f"👨‍💻 <b>Bot yaratuvchisi:</b> {esc(settings.creator_name)} ({esc(settings.creator_username)})",
         parse_mode="HTML",
     )
@@ -175,6 +152,10 @@ async def cmd_about(message: Message) -> None:
 @router.message(F.text.in_({"❌ Bekor qilish", "bekor qilish"}))
 async def cmd_cancel(message: Message, state: FSMContext) -> None:
     await state.clear()
-    is_adm = await db.is_logged_in_admin(message.from_user.id)
-    kb = admin_main_keyboard() if is_adm else ReplyKeyboardRemove()
+    if await db.is_logged_in_admin(message.from_user.id):
+        kb = admin_main_keyboard()
+    elif await db.get_children_of_parent(message.from_user.id):
+        kb = parent_menu_keyboard()
+    else:
+        kb = ReplyKeyboardRemove()
     await message.answer("❌ Amal bekor qilindi.", reply_markup=kb)
